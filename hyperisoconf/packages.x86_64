@@ -1,0 +1,98 @@
+# Base system
+base
+base-devel
+linux-zen
+linux-zen-headers
+linux-firmware
+linux-firmware-marvell
+amd-ucode
+intel-ucode
+mkinitcpio
+mkinitcpio-archiso
+
+# Boot
+grub
+efibootmgr
+refind
+syslinux
+edk2-shell
+
+# Filesystem tools
+btrfs-progs
+e2fsprogs
+ntfs-3g
+dosfstools
+exfatprogs
+f2fs-tools
+xfsprogs
+gptfdisk
+parted
+
+# Network
+networkmanager
+network-manager-applet
+iwd
+openssh
+rsync
+wget
+curl
+reflector
+
+# Audio
+pipewire
+pipewire-alsa
+pipewire-pulse
+pipewire-jack
+wireplumber
+alsa-utils
+sof-firmware
+
+# Desktop environment
+plasma-meta
+plasma-wayland-session
+kde-applications-meta
+sddm
+
+# Terminal & shell
+kitty
+zsh
+grml-zsh-config
+tmux
+
+# Fonts
+noto-fonts
+noto-fonts-emoji
+ttf-jetbrains-mono
+
+# Essential tools
+sudo
+nano
+vim
+git
+htop
+fastfetch
+pacman-contrib
+arch-install-scripts
+squashfs-tools
+pv
+rsync
+
+# Hardware support
+usbutils
+pciutils
+dmidecode
+smartmontools
+nvme-cli
+bluez
+bluez-utils
+
+# Live ISO specific
+mkinitcpio-archiso
+livecd-sounds
+memtest86+
+memtest86+-efi
+
+# Virtualbox & VM support
+open-vm-tools
+qemu-guest-agent
+hyperv
