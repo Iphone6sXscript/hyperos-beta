@@ -1,0 +1,3 @@
+[submodule "hyperos-dots/hyprland"]
+	path = hyperos-dots/hyprland
+	url = https://github.com/ilyamiro/imperative-dots.git
