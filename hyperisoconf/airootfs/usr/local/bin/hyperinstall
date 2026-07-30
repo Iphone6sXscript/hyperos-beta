@@ -1,6 +1,6 @@
 #!/bin/bash
 # HyperOS Installer
-# hyperinstall v0.3
+# hyperinstall v0.4
 
 # Colors
 BLUE='\033[0;34m'
@@ -24,6 +24,20 @@ part() {
     fi
 }
 
+# Helper: figure out which whole-disk device the live medium itself booted
+# from, if any (so we can warn/block installing over a still-in-use USB).
+detect_boot_disk() {
+    local src part_name
+    src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null)
+    [ -z "$src" ] && return
+    part_name=$(lsblk -no pkname "$src" 2>/dev/null | head -1)
+    [ -n "$part_name" ] && echo "/dev/$part_name"
+}
+
+BOOT_DISK=$(detect_boot_disk)
+BOOTED_WITH_COPYTORAM=false
+grep -qw copytoram /proc/cmdline 2>/dev/null && BOOTED_WITH_COPYTORAM=true
+
 # Welcome
 whiptail --title "HyperOS Installer" --msgbox "Welcome to HyperOS 0.1.0!\n\nThis installer will guide you through installing HyperOS on your system.\n\nMake sure you are connected to the internet before continuing." 15 60
 
@@ -41,7 +55,9 @@ for line in "${DISK_LINES[@]}"; do
     size=$(awk '{print $2}' <<< "$line")
     model=$(cut -d' ' -f4- <<< "$line")
     [ -z "$model" ] && model="Unknown"
-    DISK_MENU+=("$name" "$size  ($model)")
+    label="$size  ($model)"
+    [ "$name" = "$BOOT_DISK" ] && label="$label [BOOT USB]"
+    DISK_MENU+=("$name" "$label")
 done
 
 # Select disk
@@ -50,6 +66,16 @@ DISK=$(whiptail --title "Select Disk" --menu "Choose installation disk:" 20 70 1
     3>&1 1>&2 2>&3)
 
 [ $? -ne 0 ] && exit 0
+
+# Guard against overwriting the live boot medium while it's still in use
+if [ -n "$BOOT_DISK" ] && [ "$DISK" = "$BOOT_DISK" ]; then
+    if [ "$BOOTED_WITH_COPYTORAM" = true ]; then
+        whiptail --title "Installing to Boot USB" --msgbox "You're installing HyperOS onto the same USB drive you booted from.\n\nThis session was booted with 'copytoram', so the live system is running entirely from RAM -- it's safe to erase and reformat this drive.\n\nKeep another way to boot handy in case anything goes wrong." 14 70
+    else
+        whiptail --title "Cannot Install to Boot USB" --msgbox "You selected the same USB drive this system booted from, but this session was NOT booted with the 'copytoram' option.\n\nThe live system is still running from this drive, so partitioning it now would crash the installer or corrupt the medium.\n\nReboot and choose the 'copytoram' boot menu entry, then run hyperinstall again." 16 70
+        exit 1
+    fi
+fi
 
 # Select filesystem
 FS=$(whiptail --title "Filesystem" --menu "Choose filesystem:" 15 60 5 \
