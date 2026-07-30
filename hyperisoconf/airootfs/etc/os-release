@@ -1,0 +1,13 @@
+NAME="HyperOS"
+PRETTY_NAME="HyperOS 0.1.0"
+ID=hyperos
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;0;212;255"
+HOME_URL="https://github.com/Iphone6sXscript/hyperos"
+DOCUMENTATION_URL="https://github.com/Iphone6sXscript/hyperos/wiki"
+SUPPORT_URL="https://github.com/Iphone6sXscript/hyperos/issues"
+BUG_REPORT_URL="https://github.com/Iphone6sXscript/hyperos/issues"
+LOGO=hyperos-logo
+IMAGE_ID=hyperos
+IMAGE_VERSION=0.1.0

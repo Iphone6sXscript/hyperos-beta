@@ -1,6 +1,6 @@
 #!/bin/bash
 # HyperOS Installer
-# hyperinstall v0.1
+# hyperinstall v0.3
 
 # Colors
 BLUE='\033[0;34m'
@@ -13,14 +13,40 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+# Helper: build the correct partition device name for a disk
+# (nvme/mmcblk devices need a "p" before the partition number)
+part() {
+    local disk="$1" num="$2"
+    if [[ "$disk" =~ (nvme|mmcblk|loop) ]]; then
+        echo "${disk}p${num}"
+    else
+        echo "${disk}${num}"
+    fi
+}
+
 # Welcome
 whiptail --title "HyperOS Installer" --msgbox "Welcome to HyperOS 0.1.0!\n\nThis installer will guide you through installing HyperOS on your system.\n\nMake sure you are connected to the internet before continuing." 15 60
 
+# Detect disks dynamically (real disks only: no loop/rom/partitions)
+mapfile -t DISK_LINES < <(lsblk -dnpo NAME,SIZE,TYPE,MODEL 2>/dev/null | awk '$3=="disk"')
+
+if [ ${#DISK_LINES[@]} -eq 0 ]; then
+    whiptail --title "No Disks Found" --msgbox "No installable disks were detected on this system.\n\nInstallation cannot continue." 12 60
+    exit 1
+fi
+
+DISK_MENU=()
+for line in "${DISK_LINES[@]}"; do
+    name=$(awk '{print $1}' <<< "$line")
+    size=$(awk '{print $2}' <<< "$line")
+    model=$(cut -d' ' -f4- <<< "$line")
+    [ -z "$model" ] && model="Unknown"
+    DISK_MENU+=("$name" "$size  ($model)")
+done
+
 # Select disk
-DISK=$(whiptail --title "Select Disk" --menu "Choose installation disk:" 20 60 10 \
-    "/dev/sda" "$(lsblk -dno SIZE /dev/sda 2>/dev/null || echo 'N/A')" \
-    "/dev/sdb" "$(lsblk -dno SIZE /dev/sdb 2>/dev/null || echo 'N/A')" \
-    "/dev/nvme0n1" "$(lsblk -dno SIZE /dev/nvme0n1 2>/dev/null || echo 'N/A')" \
+DISK=$(whiptail --title "Select Disk" --menu "Choose installation disk:" 20 70 10 \
+    "${DISK_MENU[@]}" \
     3>&1 1>&2 2>&3)
 
 [ $? -ne 0 ] && exit 0
@@ -34,12 +60,53 @@ FS=$(whiptail --title "Filesystem" --menu "Choose filesystem:" 15 60 5 \
 
 [ $? -ne 0 ] && exit 0
 
+# Detect RAM and suggest a swap size
+RAM_KB=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+RAM_GB=$(( (RAM_KB + 1048575) / 1048576 ))
+if [ "$RAM_GB" -le 2 ]; then
+    SWAP_SUGGEST=$(( RAM_GB * 2 ))
+elif [ "$RAM_GB" -le 8 ]; then
+    SWAP_SUGGEST=$RAM_GB
+else
+    SWAP_SUGGEST=8
+fi
+[ "$SWAP_SUGGEST" -lt 1 ] && SWAP_SUGGEST=1
+
+# Swap size (0 = no swap partition)
+SWAP_SIZE=$(whiptail --title "Swap Space" --inputbox "Enter swap size in GiB (0 for no swap):\n\nDetected RAM: ${RAM_GB}GiB" 12 60 "$SWAP_SUGGEST" 3>&1 1>&2 2>&3)
+[ $? -ne 0 ] && exit 0
+if ! [[ "$SWAP_SIZE" =~ ^[0-9]+$ ]]; then
+    SWAP_SIZE=$SWAP_SUGGEST
+fi
+
 # Select Desktop Environment
 DE=$(whiptail --title "Desktop Environment" --menu "Choose your desktop:" 15 60 5 \
     "kde" "KDE Plasma — Full featured" \
     "gnome" "GNOME — Clean and simple" \
     "hyprland" "Hyprland — Tiling/Modern" \
     "none" "No desktop — Server/Minimal" \
+    3>&1 1>&2 2>&3)
+
+[ $? -ne 0 ] && exit 0
+
+# Select Display/Login Manager (independent of desktop environment choice)
+DM=$(whiptail --title "Display Manager" --menu "Choose your login manager:" 16 65 6 \
+    "gdm" "GDM — GNOME Display Manager (default)" \
+    "sddm" "SDDM — Simple Desktop Display Manager" \
+    "lightdm" "LightDM — Lightweight, GTK greeter" \
+    "ly" "Ly — Minimal TUI login manager" \
+    "none" "None — console login / manual startx" \
+    3>&1 1>&2 2>&3)
+
+[ $? -ne 0 ] && exit 0
+
+# Select boot splash screen (Plymouth)
+BOOTSCREEN=$(whiptail --title "Boot Screen" --menu "Choose a boot splash screen:" 16 65 6 \
+    "none" "None — plain text boot messages" \
+    "bgrt" "BGRT — vendor logo (if supported by firmware)" \
+    "spinner" "Spinner — simple animated spinner" \
+    "spinfinity" "Spinfinity — classic spinning ring" \
+    "fade-in" "Fade-in — logo fades in/out" \
     3>&1 1>&2 2>&3)
 
 [ $? -ne 0 ] && exit 0
@@ -52,39 +119,73 @@ HOSTNAME=$(whiptail --title "Hostname" --inputbox "Enter hostname for your syste
 USERNAME=$(whiptail --title "Username" --inputbox "Enter your username:" 10 60 3>&1 1>&2 2>&3)
 [ $? -ne 0 ] && exit 0
 
-# Password
-PASSWORD=$(whiptail --title "Password" --passwordbox "Enter your password:" 10 60 3>&1 1>&2 2>&3)
-[ $? -ne 0 ] && exit 0
+# Password (with confirmation, retried until it matches and isn't empty)
+while true; do
+    PASSWORD=$(whiptail --title "Password" --passwordbox "Enter your password:" 10 60 3>&1 1>&2 2>&3)
+    [ $? -ne 0 ] && exit 0
+
+    if [ -z "$PASSWORD" ]; then
+        whiptail --title "Password" --msgbox "Password cannot be empty. Please try again." 10 60
+        continue
+    fi
+
+    PASSWORD_CONFIRM=$(whiptail --title "Confirm Password" --passwordbox "Re-enter your password:" 10 60 3>&1 1>&2 2>&3)
+    [ $? -ne 0 ] && exit 0
+
+    if [ "$PASSWORD" = "$PASSWORD_CONFIRM" ]; then
+        break
+    else
+        whiptail --title "Password Mismatch" --msgbox "The passwords you entered do not match. Please try again." 10 60
+    fi
+done
 
 # Confirm
-whiptail --title "Confirm Installation" --yesno "Ready to install HyperOS!\n\nDisk: $DISK\nFilesystem: $FS\nDesktop: $DE\nHostname: $HOSTNAME\nUsername: $USERNAME\n\nWARNING: All data on $DISK will be erased!\n\nProceed?" 20 60
+SWAP_SUMMARY="${SWAP_SIZE}GiB"
+[ "$SWAP_SIZE" -eq 0 ] && SWAP_SUMMARY="None"
+whiptail --title "Confirm Installation" --yesno "Ready to install HyperOS!\n\nDisk: $DISK\nFilesystem: $FS\nSwap: $SWAP_SUMMARY\nDesktop: $DE\nDisplay Manager: $DM\nBoot Screen: $BOOTSCREEN\nHostname: $HOSTNAME\nUsername: $USERNAME\n\nWARNING: All data on $DISK will be erased!\n\nProceed?" 22 65
 [ $? -ne 0 ] && exit 0
 
 # Installation
 {
-echo "10"; sleep 1
+echo "5"; sleep 1
 echo "# Partitioning disk..."
-parted -s $DISK mklabel gpt
-parted -s $DISK mkpart ESP fat32 1MiB 513MiB
-parted -s $DISK set 1 esp on
-parted -s $DISK mkpart primary $FS 513MiB 100%
+parted -s "$DISK" mklabel gpt
+parted -s "$DISK" mkpart ESP fat32 1MiB 513MiB
+parted -s "$DISK" set 1 esp on
 
-echo "20"; sleep 1
-echo "# Formatting partitions..."
-mkfs.fat -F32 ${DISK}1 2>/dev/null || mkfs.fat -F32 ${DISK}p1
-if [ "$FS" = "btrfs" ]; then
-    mkfs.btrfs -f ${DISK}2 2>/dev/null || mkfs.btrfs -f ${DISK}p2
-elif [ "$FS" = "xfs" ]; then
-    mkfs.xfs -f ${DISK}2 2>/dev/null || mkfs.xfs -f ${DISK}p2
+ESP_PART=$(part "$DISK" 1)
+
+if [ "$SWAP_SIZE" -gt 0 ]; then
+    SWAP_END=$((513 + SWAP_SIZE * 1024))
+    parted -s "$DISK" mkpart primary linux-swap 513MiB "${SWAP_END}MiB"
+    parted -s "$DISK" mkpart primary "$FS" "${SWAP_END}MiB" 100%
+    SWAP_PART=$(part "$DISK" 2)
+    ROOT_PART=$(part "$DISK" 3)
 else
-    mkfs.ext4 -F ${DISK}2 2>/dev/null || mkfs.ext4 -F ${DISK}p2
+    parted -s "$DISK" mkpart primary "$FS" 513MiB 100%
+    ROOT_PART=$(part "$DISK" 2)
 fi
+
+echo "15"; sleep 1
+echo "# Formatting partitions..."
+mkfs.fat -F32 "$ESP_PART"
+if [ "$SWAP_SIZE" -gt 0 ]; then
+    mkswap "$SWAP_PART"
+fi
+case "$FS" in
+    btrfs) mkfs.btrfs -f "$ROOT_PART" ;;
+    xfs)   mkfs.xfs -f "$ROOT_PART" ;;
+    *)     mkfs.ext4 -F "$ROOT_PART" ;;
+esac
 
 echo "30"; sleep 1
 echo "# Mounting partitions..."
-mount ${DISK}2 /mnt 2>/dev/null || mount ${DISK}p2 /mnt
+mount "$ROOT_PART" /mnt
 mkdir -p /mnt/boot/efi
-mount ${DISK}1 /mnt/boot/efi 2>/dev/null || mount ${DISK}p1 /mnt/boot/efi
+mount "$ESP_PART" /mnt/boot/efi
+if [ "$SWAP_SIZE" -gt 0 ]; then
+    swapon "$SWAP_PART"
+fi
 
 echo "40"; sleep 1
 echo "# Installing base system..."
@@ -103,17 +204,61 @@ arch-chroot /mnt useradd -m -G wheel -s /bin/zsh $USERNAME
 echo "$USERNAME:$PASSWORD" | arch-chroot /mnt chpasswd
 echo "%wheel ALL=(ALL:ALL) ALL" >> /mnt/etc/sudoers
 
-echo "70"; sleep 1
+echo "65"; sleep 1
 echo "# Installing desktop environment..."
-if [ "$DE" = "kde" ]; then
-    arch-chroot /mnt pacman -S --noconfirm plasma-meta sddm
-    arch-chroot /mnt systemctl enable sddm
-elif [ "$DE" = "gnome" ]; then
-    arch-chroot /mnt pacman -S --noconfirm gnome gdm
-    arch-chroot /mnt systemctl enable gdm
-elif [ "$DE" = "hyprland" ]; then
-    arch-chroot /mnt pacman -S --noconfirm hyprland sddm kitty waybar
-    arch-chroot /mnt systemctl enable sddm
+case "$DE" in
+    kde)
+        arch-chroot /mnt pacman -S --noconfirm plasma-meta
+        ;;
+    gnome)
+        arch-chroot /mnt pacman -S --noconfirm gnome
+        ;;
+    hyprland)
+        arch-chroot /mnt pacman -S --noconfirm hyprland kitty waybar
+        ;;
+    none)
+        : # server/minimal install, no desktop packages
+        ;;
+esac
+
+echo "72"; sleep 1
+echo "# Installing display manager..."
+case "$DM" in
+    gdm)
+        arch-chroot /mnt pacman -S --noconfirm gdm
+        arch-chroot /mnt systemctl enable gdm
+        ;;
+    sddm)
+        arch-chroot /mnt pacman -S --noconfirm sddm
+        arch-chroot /mnt systemctl enable sddm
+        ;;
+    lightdm)
+        arch-chroot /mnt pacman -S --noconfirm lightdm lightdm-gtk-greeter
+        arch-chroot /mnt systemctl enable lightdm
+        ;;
+    ly)
+        arch-chroot /mnt pacman -S --noconfirm ly
+        arch-chroot /mnt systemctl enable ly
+        ;;
+    none)
+        : # no display manager; user starts their session manually
+        ;;
+esac
+
+echo "80"; sleep 1
+if [ "$BOOTSCREEN" != "none" ]; then
+    echo "# Installing boot splash screen..."
+    arch-chroot /mnt pacman -S --noconfirm plymouth
+
+    # Add the plymouth hook to mkinitcpio (must come after udev, before other
+    # hooks that need to render to the console) if it isn't already there
+    arch-chroot /mnt bash -c "grep -qw plymouth /etc/mkinitcpio.conf || sed -i 's/\budev\b/udev plymouth/' /etc/mkinitcpio.conf"
+
+    # Make sure the kernel actually boots in quiet/splash mode
+    arch-chroot /mnt bash -c "grep -q splash /etc/default/grub || sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT=\"/GRUB_CMDLINE_LINUX_DEFAULT=\"splash /' /etc/default/grub"
+
+    # Setting the theme rebuilds the initramfs for us
+    arch-chroot /mnt plymouth-set-default-theme -R "$BOOTSCREEN"
 fi
 
 echo "85"; sleep 1
