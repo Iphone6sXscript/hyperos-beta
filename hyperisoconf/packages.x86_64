@@ -49,7 +49,6 @@ sof-firmware
 
 # Desktop environment
 plasma-meta
-plasma-wayland-session
 kde-applications-meta
 sddm
 
