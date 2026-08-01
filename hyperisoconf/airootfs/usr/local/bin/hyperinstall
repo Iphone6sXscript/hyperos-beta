@@ -1,6 +1,6 @@
 #!/bin/bash
 # HyperOS Installer
-# hyperinstall v0.4
+# hyperinstall v0.9
 
 # Colors
 BLUE='\033[0;34m'
@@ -137,6 +137,16 @@ BOOTSCREEN=$(whiptail --title "Boot Screen" --menu "Choose a boot splash screen:
 
 [ $? -ne 0 ] && exit 0
 
+# Boot priority relative to any existing bootloader already on this system
+# (e.g. OpenCore) -- we never let grub-install touch NVRAM automatically;
+# this choice controls how we set the firmware boot order ourselves.
+BOOT_PRIORITY=$(whiptail --title "Boot Priority" --menu "If another bootloader (e.g. OpenCore) is already on this system, how should HyperOS's boot entry be added?" 16 70 4 \
+    "first" "HyperOS boots by default" \
+    "second" "Keep the existing bootloader as default; add HyperOS as a secondary option" \
+    3>&1 1>&2 2>&3)
+
+[ $? -ne 0 ] && exit 0
+
 # Hostname
 HOSTNAME=$(whiptail --title "Hostname" --inputbox "Enter hostname for your system:" 10 60 "hyperos" 3>&1 1>&2 2>&3)
 [ $? -ne 0 ] && exit 0
@@ -168,7 +178,7 @@ done
 # Confirm
 SWAP_SUMMARY="${SWAP_SIZE}GiB"
 [ "$SWAP_SIZE" -eq 0 ] && SWAP_SUMMARY="None"
-whiptail --title "Confirm Installation" --yesno "Ready to install HyperOS!\n\nDisk: $DISK\nFilesystem: $FS\nSwap: $SWAP_SUMMARY\nDesktop: $DE\nDisplay Manager: $DM\nBoot Screen: $BOOTSCREEN\nHostname: $HOSTNAME\nUsername: $USERNAME\n\nWARNING: All data on $DISK will be erased!\n\nProceed?" 22 65
+whiptail --title "Confirm Installation" --yesno "Ready to install HyperOS!\n\nDisk: $DISK\nFilesystem: $FS\nSwap: $SWAP_SUMMARY\nDesktop: $DE\nDisplay Manager: $DM\nBoot Screen: $BOOTSCREEN\nBoot Priority: $BOOT_PRIORITY\nHostname: $HOSTNAME\nUsername: $USERNAME\n\nWARNING: All data on $DISK will be erased!\n\nProceed?" 24 65
 [ $? -ne 0 ] && exit 0
 
 # Installation
@@ -193,6 +203,11 @@ else
 fi
 
 echo "15"; sleep 1
+echo "# Refreshing partition table..."
+partprobe "$DISK" 2>/dev/null
+udevadm settle
+sleep 2
+
 echo "# Formatting partitions..."
 mkfs.fat -F32 "$ESP_PART"
 if [ "$SWAP_SIZE" -gt 0 ]; then
@@ -215,7 +230,7 @@ fi
 
 echo "40"; sleep 1
 echo "# Installing base system..."
-pacstrap /mnt base base-devel linux-zen linux-zen-headers linux-firmware networkmanager sudo nano vim git zsh
+pacstrap /mnt base base-devel linux-zen linux-zen-headers linux-firmware networkmanager sudo nano vim git zsh starship cmatrix cava aalib btop fastfetch htop kitty grml-zsh-config tmux noto-fonts noto-fonts-emoji ttf-jetbrains-mono pacman-contrib usbutils pciutils dmidecode smartmontools nvme-cli bluez bluez-utils rsync open-vm-tools qemu-guest-agent hyperv
 
 echo "60"; sleep 1
 echo "# Configuring system..."
@@ -230,17 +245,67 @@ arch-chroot /mnt useradd -m -G wheel -s /bin/zsh $USERNAME
 echo "$USERNAME:$PASSWORD" | arch-chroot /mnt chpasswd
 echo "%wheel ALL=(ALL:ALL) ALL" >> /mnt/etc/sudoers
 
+echo "60"; sleep 1
+echo "# Setting up AUR helper..."
+# Prime sudo so the build step below doesn't hang waiting on a password
+printf '%s\n' "$PASSWORD" | arch-chroot /mnt runuser -u "$USERNAME" -- sudo -S -v
+
+arch-chroot /mnt runuser -u "$USERNAME" -- bash -c '
+    set -e
+    cd /tmp
+    rm -rf yay
+    git clone https://aur.archlinux.org/yay.git
+    cd yay
+    makepkg -si --noconfirm
+'
+
+echo "# Installing AUR extras..."
+# Best-effort: a transient AUR build failure here shouldn't fail the whole install
+arch-chroot /mnt runuser -u "$USERNAME" -- yay -S --noconfirm --needed pipes.sh peaclock lavat || true
+
 echo "65"; sleep 1
 echo "# Installing desktop environment..."
 case "$DE" in
     kde)
-        arch-chroot /mnt pacman -S --noconfirm plasma-meta
+        # plasma-meta alone is just the base desktop -- kde-applications-meta
+        # brings the full app suite (Dolphin, Konsole, Kate, etc.)
+        arch-chroot /mnt pacman -S --noconfirm --needed plasma-meta kde-applications-meta
         ;;
     gnome)
-        arch-chroot /mnt pacman -S --noconfirm gnome
+        # gnome-extra brings the additional apps not in the core gnome group
+        # (gedit/text-editor, gnome-tweaks, extra utilities)
+        arch-chroot /mnt pacman -S --noconfirm --needed gnome gnome-extra
         ;;
     hyprland)
-        arch-chroot /mnt pacman -S --noconfirm hyprland kitty waybar
+        # Core compositor plus the pieces most Hyprland setups assume are
+        # present: portals (screen share/file picker), idle/lock/wallpaper
+        # daemons, a polkit agent, and Wayland Qt support.
+        arch-chroot /mnt pacman -S --noconfirm --needed \
+            hyprland kitty waybar \
+            xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
+            hyprpaper hypridle hyprlock hyprpicker \
+            polkit-kde-agent \
+            qt5-wayland qt6-wayland
+
+        # Fetch the real Hyprland dotfiles (ilyamiro/imperative-dots), not
+        # just the bare packages -- otherwise the user only gets Hyprland's
+        # stock example config.
+        arch-chroot /mnt rm -rf /tmp/imperative-dots
+        arch-chroot /mnt git clone --depth 1 https://github.com/ilyamiro/imperative-dots.git /tmp/imperative-dots
+
+        # ilyamiro's installer checks /etc/os-release ID= against a fixed
+        # allow-list and doesn't know about ID=hyperos; patch just that line
+        # rather than forking the whole script (see install-hyprland.sh).
+        arch-chroot /mnt sed -i 's/arch|endeavouros|manjaro|cachyos|parch|garuda)/arch|endeavouros|manjaro|cachyos|parch|garuda|hyperos)/' /tmp/imperative-dots/install.sh
+        arch-chroot /mnt chmod +x /tmp/imperative-dots/install.sh
+        arch-chroot /mnt chown -R "$USERNAME":"$USERNAME" /tmp/imperative-dots
+
+        # Prime sudo so the installer's internal sudo calls don't hang
+        # waiting on an interactive password during the unattended install.
+        printf '%s\n' "$PASSWORD" | arch-chroot /mnt runuser -u "$USERNAME" -- sudo -S -v
+
+        # Must run as the target user, not root -- it writes into $HOME.
+        arch-chroot /mnt runuser -u "$USERNAME" -- bash /tmp/imperative-dots/install.sh
         ;;
     none)
         : # server/minimal install, no desktop packages
@@ -290,8 +355,36 @@ fi
 echo "85"; sleep 1
 echo "# Installing bootloader..."
 arch-chroot /mnt pacman -S --noconfirm grub efibootmgr
-arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=HyperOS
+
+# --no-nvram: install GRUB's files only. We never let grub-install touch the
+# firmware boot entries/order automatically -- on a system with another
+# bootloader already present (e.g. OpenCore), that could silently reorder
+# or override it. We manage the NVRAM entry ourselves below instead.
+arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=HyperOS --no-nvram
 arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
+
+echo "87"; sleep 1
+echo "# Registering boot entry..."
+PRE_EXISTING_ORDER=$(arch-chroot /mnt efibootmgr 2>/dev/null | awk -F': ' '/^BootOrder/{print $2}')
+
+arch-chroot /mnt efibootmgr --create --disk "$DISK" --part 1 --label "HyperOS" --loader '\EFI\HyperOS\grubx64.efi' >/dev/null
+
+NEW_ENTRY=$(arch-chroot /mnt efibootmgr 2>/dev/null | awk '/HyperOS$/{print substr($1,5,4); exit}')
+
+if [ -n "$NEW_ENTRY" ]; then
+    if [ "$BOOT_PRIORITY" = "first" ]; then
+        # HyperOS boots by default; keep whatever else was there after it.
+        if [ -n "$PRE_EXISTING_ORDER" ]; then
+            arch-chroot /mnt efibootmgr --bootorder "${NEW_ENTRY},${PRE_EXISTING_ORDER}" >/dev/null
+        fi
+    else
+        # Keep the existing default (e.g. OpenCore) first; HyperOS becomes
+        # a secondary, manually-selectable entry.
+        if [ -n "$PRE_EXISTING_ORDER" ]; then
+            arch-chroot /mnt efibootmgr --bootorder "${PRE_EXISTING_ORDER},${NEW_ENTRY}" >/dev/null
+        fi
+    fi
+fi
 
 echo "90"; sleep 1
 echo "# Setting up HyperOS identity..."
@@ -305,6 +398,7 @@ HOME_URL="https://github.com/Iphone6sXscript/hyperos"
 EOF
 
 arch-chroot /mnt systemctl enable NetworkManager
+arch-chroot /mnt systemctl enable bluetooth
 
 echo "100"; sleep 1
 echo "# Installation complete!"

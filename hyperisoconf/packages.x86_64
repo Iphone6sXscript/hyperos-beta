@@ -49,6 +49,7 @@ sof-firmware
 
 # Desktop environment
 plasma-meta
+plasma-wayland-session
 kde-applications-meta
 sddm
 
@@ -57,6 +58,13 @@ kitty
 zsh
 grml-zsh-config
 tmux
+starship
+
+# Terminal eye-candy
+cmatrix
+cava
+aalib
+btop
 
 # Fonts
 noto-fonts
