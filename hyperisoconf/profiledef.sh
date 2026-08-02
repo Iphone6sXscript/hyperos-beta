@@ -3,9 +3,9 @@
 
 iso_name="hyperos"
 iso_label="HYPEROS_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
-iso_publisher="HyperOS <https://github.com/you/hyperos>"
+iso_publisher="HyperOS <https://github.com/Iphone6sXscript/hyperos>"
 iso_application="HyperOS Live ISO"
-iso_version="0.1.0"
+iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 install_dir="hyperos"
 buildmodes=('iso')
 bootmodes=('bios.syslinux'

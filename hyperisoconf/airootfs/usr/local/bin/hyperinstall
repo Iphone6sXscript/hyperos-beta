@@ -1,6 +1,7 @@
 #!/bin/bash
 # HyperOS Installer
-# hyperinstall v0.9
+# hyperinstall v0.12
+set -o pipefail
 
 # Colors
 BLUE='\033[0;34m'
@@ -38,8 +39,10 @@ BOOT_DISK=$(detect_boot_disk)
 BOOTED_WITH_COPYTORAM=false
 grep -qw copytoram /proc/cmdline 2>/dev/null && BOOTED_WITH_COPYTORAM=true
 
+HYPEROS_VERSION=$(date +%Y%m)
+
 # Welcome
-whiptail --title "HyperOS Installer" --msgbox "Welcome to HyperOS 0.1.0!\n\nThis installer will guide you through installing HyperOS on your system.\n\nMake sure you are connected to the internet before continuing." 15 60
+whiptail --title "HyperOS Installer" --msgbox "Welcome to HyperOS ${HYPEROS_VERSION}!\n\nThis installer will guide you through installing HyperOS on your system.\n\nMake sure you are connected to the internet before continuing." 15 60
 
 # Detect disks dynamically (real disks only: no loop/rom/partitions)
 mapfile -t DISK_LINES < <(lsblk -dnpo NAME,SIZE,TYPE,MODEL 2>/dev/null | awk '$3=="disk"')
@@ -183,8 +186,14 @@ whiptail --title "Confirm Installation" --yesno "Ready to install HyperOS!\n\nDi
 
 # Installation
 {
+set -e
 echo "5"; sleep 1
 echo "# Partitioning disk..."
+# Wipe any stale/corrupt partition table structures first -- a mismatched
+# backup GPT header (common on reused virtual disks or USBs) makes parted
+# hang or fail with "backup GPT table is corrupt" otherwise.
+sgdisk -Z "$DISK" >/dev/null 2>&1 || true
+
 parted -s "$DISK" mklabel gpt
 parted -s "$DISK" mkpart ESP fat32 1MiB 513MiB
 parted -s "$DISK" set 1 esp on
@@ -257,7 +266,7 @@ arch-chroot /mnt runuser -u "$USERNAME" -- bash -c '
     git clone https://aur.archlinux.org/yay.git
     cd yay
     makepkg -si --noconfirm
-'
+' || echo "# yay bootstrap failed, continuing without AUR helper"
 
 echo "# Installing AUR extras..."
 # Best-effort: a transient AUR build failure here shouldn't fail the whole install
@@ -305,7 +314,11 @@ case "$DE" in
         printf '%s\n' "$PASSWORD" | arch-chroot /mnt runuser -u "$USERNAME" -- sudo -S -v
 
         # Must run as the target user, not root -- it writes into $HOME.
-        arch-chroot /mnt runuser -u "$USERNAME" -- bash /tmp/imperative-dots/install.sh
+        # Best-effort: Hyprland itself is already installed above; if this
+        # external installer hits a snag, don't fail the whole HyperOS
+        # install over it -- the user still gets a working (stock-config)
+        # Hyprland session.
+        arch-chroot /mnt runuser -u "$USERNAME" -- bash /tmp/imperative-dots/install.sh || echo "# imperative-dots install failed, continuing with stock Hyprland config"
         ;;
     none)
         : # server/minimal install, no desktop packages
@@ -365,32 +378,38 @@ arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
 
 echo "87"; sleep 1
 echo "# Registering boot entry..."
-PRE_EXISTING_ORDER=$(arch-chroot /mnt efibootmgr 2>/dev/null | awk -F': ' '/^BootOrder/{print $2}')
+if [ -d /sys/firmware/efi ]; then
+    PRE_EXISTING_ORDER=$(arch-chroot /mnt efibootmgr 2>/dev/null | awk -F': ' '/^BootOrder/{print $2}')
 
-arch-chroot /mnt efibootmgr --create --disk "$DISK" --part 1 --label "HyperOS" --loader '\EFI\HyperOS\grubx64.efi' >/dev/null
+    arch-chroot /mnt efibootmgr --create --disk "$DISK" --part 1 --label "HyperOS" --loader '\EFI\HyperOS\grubx64.efi' >/dev/null
 
-NEW_ENTRY=$(arch-chroot /mnt efibootmgr 2>/dev/null | awk '/HyperOS$/{print substr($1,5,4); exit}')
+    NEW_ENTRY=$(arch-chroot /mnt efibootmgr 2>/dev/null | awk '/HyperOS$/{print substr($1,5,4); exit}')
 
-if [ -n "$NEW_ENTRY" ]; then
-    if [ "$BOOT_PRIORITY" = "first" ]; then
-        # HyperOS boots by default; keep whatever else was there after it.
-        if [ -n "$PRE_EXISTING_ORDER" ]; then
-            arch-chroot /mnt efibootmgr --bootorder "${NEW_ENTRY},${PRE_EXISTING_ORDER}" >/dev/null
-        fi
-    else
-        # Keep the existing default (e.g. OpenCore) first; HyperOS becomes
-        # a secondary, manually-selectable entry.
-        if [ -n "$PRE_EXISTING_ORDER" ]; then
-            arch-chroot /mnt efibootmgr --bootorder "${PRE_EXISTING_ORDER},${NEW_ENTRY}" >/dev/null
+    if [ -n "$NEW_ENTRY" ]; then
+        if [ "$BOOT_PRIORITY" = "first" ]; then
+            # HyperOS boots by default; keep whatever else was there after it.
+            if [ -n "$PRE_EXISTING_ORDER" ]; then
+                arch-chroot /mnt efibootmgr --bootorder "${NEW_ENTRY},${PRE_EXISTING_ORDER}" >/dev/null
+            fi
+        else
+            # Keep the existing default (e.g. OpenCore) first; HyperOS becomes
+            # a secondary, manually-selectable entry.
+            if [ -n "$PRE_EXISTING_ORDER" ]; then
+                arch-chroot /mnt efibootmgr --bootorder "${PRE_EXISTING_ORDER},${NEW_ENTRY}" >/dev/null
+            fi
         fi
     fi
+else
+    # BIOS/legacy boot: no EFI variables to manage. GRUB was already
+    # installed for BIOS boot mode separately; nothing more to do here.
+    echo "# No UEFI firmware detected -- skipping NVRAM boot entry (expected in BIOS/legacy mode)"
 fi
 
 echo "90"; sleep 1
 echo "# Setting up HyperOS identity..."
 cat > /mnt/etc/os-release << EOF
 NAME="HyperOS"
-PRETTY_NAME="HyperOS 0.1.0"
+PRETTY_NAME="HyperOS ${HYPEROS_VERSION}"
 ID=hyperos
 ID_LIKE=arch
 BUILD_ID=rolling
@@ -404,6 +423,12 @@ echo "100"; sleep 1
 echo "# Installation complete!"
 
 } | whiptail --title "Installing HyperOS" --gauge "Starting installation..." 10 60 0
+INSTALL_STATUS=${PIPESTATUS[0]}
+
+if [ "$INSTALL_STATUS" -ne 0 ]; then
+    whiptail --title "Installation Failed" --msgbox "HyperOS installation did NOT complete successfully (a step failed, exit code $INSTALL_STATUS).\n\nDo not reboot into $DISK -- it may be partially configured.\n\nCheck the terminal output above the installer for the specific error, fix it, and run hyperinstall again." 16 70
+    exit 1
+fi
 
 # Done
 whiptail --title "Installation Complete!" --msgbox "HyperOS has been installed successfully!\n\nYou can now reboot into your new system.\n\nEject the ISO before rebooting!" 15 60
